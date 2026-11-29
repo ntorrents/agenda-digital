@@ -1,54 +1,66 @@
 import { getSuperadminDb } from '@/lib/superadmin'
 import { DEFAULT_STAFF_PASSWORD } from '@/lib/superadmin-constants'
+import type { SaOpsFilterValues } from '@/lib/superadmin-filters'
 
-function hoursAgoIso(hours: number) {
-  return new Date(Date.now() - hours * 3600_000).toISOString()
-}
-
-export async function fetchSecurityDashboard() {
+export async function fetchSecurityDashboard(filters: SaOpsFilterValues) {
   const admin = await getSuperadminDb()
-  const since24h = hoursAgoIso(24)
-  const since7d = hoursAgoIso(24 * 7)
+  const { schoolId, sinceIso, untilIso, label } = filters
+
+  let failsQuery = admin
+    .from('audit_logs')
+    .select('id, payload, created_at, school_id')
+    .eq('action', 'auth.login_failed')
+    .gte('created_at', sinceIso)
+    .order('created_at', { ascending: false })
+    .limit(5000)
+
+  let loginOkQuery = admin
+    .from('audit_logs')
+    .select('*', { count: 'exact', head: true })
+    .eq('action', 'auth.login')
+    .gte('created_at', sinceIso)
+
+  if (untilIso) {
+    failsQuery = failsQuery.lt('created_at', untilIso)
+    loginOkQuery = loginOkQuery.lt('created_at', untilIso)
+  }
+  if (schoolId) {
+    failsQuery = failsQuery.eq('school_id', schoolId)
+    loginOkQuery = loginOkQuery.eq('school_id', schoolId)
+  }
+
+  let pendingResetQuery = admin
+    .from('profiles')
+    .select('id, email, full_name, role, school_id, force_password_reset, schools(name)')
+    .eq('force_password_reset', true)
+    .neq('role', 'superadmin')
+    .order('email')
+    .limit(200)
+
+  if (schoolId) pendingResetQuery = pendingResetQuery.eq('school_id', schoolId)
+
+  let profilesForSchoolQuery = schoolId
+    ? admin.from('profiles').select('email').eq('school_id', schoolId).not('email', 'is', null).limit(20000)
+    : admin.from('profiles').select('email').not('email', 'is', null).limit(20000)
 
   const [
-    { data: fails24 },
-    { data: fails7 },
+    { data: fails },
     { data: locks },
     { data: pendingReset },
     { data: knownEmails },
     loginOkRes,
+    { data: schools },
   ] = await Promise.all([
-    admin
-      .from('audit_logs')
-      .select('id, payload, created_at')
-      .eq('action', 'auth.login_failed')
-      .gte('created_at', since24h)
-      .order('created_at', { ascending: false })
-      .limit(2000),
-    admin
-      .from('audit_logs')
-      .select('id, payload, created_at')
-      .eq('action', 'auth.login_failed')
-      .gte('created_at', since7d)
-      .limit(5000),
+    failsQuery,
     admin
       .from('login_security')
-      .select('email_normalized, fail_count, locked_at, cooldown_until, last_ip, last_attempt_at, captcha_required')
+      .select('email_normalized, fail_count, locked_at, cooldown_until, last_ip, last_attempt_at, captcha_required, updated_at')
       .order('updated_at', { ascending: false })
-      .limit(200),
-    admin
-      .from('profiles')
-      .select('id, email, full_name, role, school_id, force_password_reset, schools(name)')
-      .eq('force_password_reset', true)
-      .neq('role', 'superadmin')
-      .order('email')
-      .limit(200),
-    admin.from('profiles').select('email').not('email', 'is', null).limit(20000),
-    admin
-      .from('audit_logs')
-      .select('*', { count: 'exact', head: true })
-      .eq('action', 'auth.login')
-      .gte('created_at', since24h),
+      .limit(300),
+    pendingResetQuery,
+    profilesForSchoolQuery,
+    loginOkQuery,
+    admin.from('schools').select('id, name').order('name'),
   ])
 
   const known = new Set(
@@ -57,8 +69,29 @@ export async function fetchSecurityDashboard() {
       .filter(Boolean) as string[]
   )
 
+  // Si hi ha escola però els fails no porten school_id, completem per email del centre
+  let failRows = fails || []
+  if (schoolId && failRows.length === 0) {
+    let fallback = admin
+      .from('audit_logs')
+      .select('id, payload, created_at, school_id')
+      .eq('action', 'auth.login_failed')
+      .gte('created_at', sinceIso)
+      .order('created_at', { ascending: false })
+      .limit(5000)
+    if (untilIso) fallback = fallback.lt('created_at', untilIso)
+    const { data: failsAll } = await fallback
+
+    failRows = (failsAll || []).filter((row) => {
+      const email = String((row.payload as { email?: string } | null)?.email || '')
+        .trim()
+        .toLowerCase()
+      return email && known.has(email)
+    })
+  }
+
   const emailCounts = new Map<string, number>()
-  for (const row of fails24 || []) {
+  for (const row of failRows) {
     const email = String((row.payload as { email?: string } | null)?.email || '')
       .trim()
       .toLowerCase()
@@ -75,74 +108,86 @@ export async function fetchSecurityDashboard() {
     .sort((a, b) => b.count - a.count)
     .slice(0, 30)
 
+  let lockRows = locks || []
+  if (schoolId) {
+    lockRows = lockRows.filter((r) => known.has(String(r.email_normalized || '').toLowerCase()))
+  }
+  // Filtre temporal aproximat per last_attempt / updated
+  lockRows = lockRows.filter((r) => {
+    const ts = (r.last_attempt_at as string | null) || (r.updated_at as string | null)
+    if (!ts) return true
+    if (ts < sinceIso) return false
+    if (untilIso && ts >= untilIso) return false
+    return true
+  })
+
   const ipCounts = new Map<string, number>()
-  for (const row of locks || []) {
+  for (const row of lockRows) {
     const ip = (row.last_ip as string | null) || ''
     if (!ip) continue
     ipCounts.set(ip, (ipCounts.get(ip) || 0) + 1)
   }
 
-  const fail24 = fails24?.length || 0
-  const loginOk24 = loginOkRes.count || 0
-  const fail7 = fails7?.length || 0
+  const failCount = failRows.length
+  const loginOk = loginOkRes.count || 0
 
-  // Fallos por familia conocida (guardian)
   const familyFailMap = new Map<string, { email: string; count: number }>()
   for (const [email, count] of emailCounts) {
     if (!known.has(email)) continue
     familyFailMap.set(email, { email, count })
   }
 
-  const lockedRows = (locks || []).filter((r) => r.locked_at)
-  const cooldownRows = (locks || []).filter(
+  const lockedRows = lockRows.filter((r) => r.locked_at)
+  const cooldownRows = lockRows.filter(
     (r) => !r.locked_at && r.cooldown_until && new Date(r.cooldown_until as string) > new Date()
   )
 
   return {
     summary: {
-      fails24h: fail24,
-      fails7d: fail7,
-      loginsOk24h: loginOk24 || 0,
-      failRatio24h:
-        fail24 + (loginOk24 || 0) > 0
-          ? fail24 / (fail24 + (loginOk24 || 0))
-          : 0,
+      failsInPeriod: failCount,
+      loginsOkInPeriod: loginOk,
+      failRatio:
+        failCount + loginOk > 0 ? failCount / (failCount + loginOk) : 0,
       lockedAccounts: lockedRows.length,
       inCooldown: cooldownRows.length,
       pendingPasswordReset: (pendingReset || []).length,
+      periodLabel: label,
     },
     suspiciousEmails,
     topIps: [...ipCounts.entries()]
       .map(([ip, count]) => ({ ip, count }))
       .sort((a, b) => b.count - a.count)
       .slice(0, 20),
-    locks: locks || [],
+    locks: lockRows,
     pendingReset: pendingReset || [],
     familyFails: [...familyFailMap.values()].sort((a, b) => b.count - a.count).slice(0, 40),
     defaultPasswordHint: DEFAULT_STAFF_PASSWORD,
+    schools: schools || [],
     alerts: buildSecurityAlerts({
-      fail24,
+      failCount,
       locked: lockedRows.length,
       suspiciousUnknown: suspiciousEmails.filter((s) => !s.knownUser && s.count >= 5).length,
+      periodLabel: label,
     }),
   }
 }
 
 function buildSecurityAlerts(input: {
-  fail24: number
+  failCount: number
   locked: number
   suspiciousUnknown: number
+  periodLabel: string
 }) {
   const alerts: { level: 'critical' | 'warn' | 'info'; text: string }[] = []
-  if (input.fail24 >= 50) {
+  if (input.failCount >= 50) {
     alerts.push({
       level: 'critical',
-      text: `${input.fail24} intents de login fallits en 24h (possible atac automatitzat).`,
+      text: `${input.failCount} intents de login fallits (${input.periodLabel}) — possible atac automatitzat.`,
     })
-  } else if (input.fail24 >= 15) {
+  } else if (input.failCount >= 15) {
     alerts.push({
       level: 'warn',
-      text: `${input.fail24} intents fallits en 24h.`,
+      text: `${input.failCount} intents fallits (${input.periodLabel}).`,
     })
   }
   if (input.locked > 0) {
@@ -158,7 +203,10 @@ function buildSecurityAlerts(input: {
     })
   }
   if (alerts.length === 0) {
-    alerts.push({ level: 'info', text: 'Sense alertes crítiques d’accés en les darreres 24h.' })
+    alerts.push({
+      level: 'info',
+      text: `Sense alertes crítiques d’accés en el període (${input.periodLabel}).`,
+    })
   }
   return alerts
 }

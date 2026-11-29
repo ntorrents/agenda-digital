@@ -23,6 +23,7 @@ export function SuperadminFinancesClient({
   invoices,
   summary,
   erpTablesMissing,
+  periodLabel = 'període',
 }: {
   invoices: InvoiceRow[]
   summary: {
@@ -32,6 +33,7 @@ export function SuperadminFinancesClient({
     paidThisMonth: number
   }
   erpTablesMissing: boolean
+  periodLabel?: string
 }) {
   const [pending, startTransition] = useTransition()
   const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7))
@@ -78,7 +80,7 @@ export function SuperadminFinancesClient({
         <Kpi label="MRR actiu" value={`${summary.totalMrr} €`} />
         <Kpi label="Pendent cobrar" value={`${summary.pendingAmount.toFixed(2)} €`} />
         <Kpi label="Factures vençudes" value={String(summary.overdueCount)} />
-        <Kpi label="Cobrat aquest mes" value={`${summary.paidThisMonth.toFixed(2)} €`} />
+        <Kpi label={`Cobrat (${periodLabel})`} value={`${summary.paidThisMonth.toFixed(2)} €`} />
       </div>
 
       <SaPanel>

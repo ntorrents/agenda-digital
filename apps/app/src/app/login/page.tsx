@@ -15,6 +15,9 @@ import { TurnstileWidget } from '@/components/auth/TurnstileWidget'
 
 const GENERIC_ERROR =
   'Credencials incorrectes. Si el problema continua, contacta amb l’escola.'
+const CAPTCHA_ERROR = 'Completa la verificació de seguretat i torna-ho a provar.'
+const RATE_LIMIT_ERROR =
+  'Massa intents des d’aquest dispositiu. Espera uns minuts i torna-ho a provar.'
 
 type GateResponse = {
   allowed: boolean
@@ -27,6 +30,17 @@ type GateResponse = {
   captchaInvalid?: boolean
 }
 
+function isAuthRateLimitError(error: { message?: string; status?: number } | null): boolean {
+  if (!error) return false
+  if (error.status === 429) return true
+  const msg = (error.message || '').toLowerCase()
+  return (
+    msg.includes('rate limit') ||
+    msg.includes('too many requests') ||
+    msg.includes('over_request_rate_limit')
+  )
+}
+
 export default function LoginPage() {
   const t = useTranslations('login')
   const locale = useLocale() as Locale
@@ -37,10 +51,16 @@ export default function LoginPage() {
   const [captchaRequired, setCaptchaRequired] = useState(false)
   const [turnstileSiteKey, setTurnstileSiteKey] = useState<string | null>(null)
   const [captchaToken, setCaptchaToken] = useState<string | null>(null)
+  const [captchaKey, setCaptchaKey] = useState(0)
 
   const onCaptchaToken = useCallback((token: string | null) => {
     setCaptchaToken(token)
   }, [])
+
+  const resetCaptcha = () => {
+    setCaptchaToken(null)
+    setCaptchaKey((k) => k + 1)
+  }
 
   const applyGateUi = (gate: GateResponse) => {
     if (gate.turnstileSiteKey) setTurnstileSiteKey(gate.turnstileSiteKey)
@@ -49,18 +69,31 @@ export default function LoginPage() {
     else if (!gate.allowed) setErrorMessage(GENERIC_ERROR)
   }
 
+  const handleEmailChange = (value: string) => {
+    setEmail(value)
+    // Canviar de compte: no heretar captcha/errors de l’anterior
+    setErrorMessage(null)
+    setCaptchaRequired(false)
+    resetCaptcha()
+  }
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault()
     setIsLoading(true)
     setErrorMessage(null)
 
     try {
-      // 1) Gate: cooldown / bloqueo / captcha
+      // 1) Gate per EMAIL (no per IP): cooldown / bloqueig / captcha
       const gateRes = await fetch('/api/auth/login-gate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email }),
       })
+      if (!gateRes.ok) {
+        setErrorMessage(GENERIC_ERROR)
+        setIsLoading(false)
+        return
+      }
       const gate = (await gateRes.json()) as GateResponse
       applyGateUi(gate)
 
@@ -70,7 +103,7 @@ export default function LoginPage() {
       }
 
       if (gate.captchaRequired && gate.turnstileSiteKey && !captchaToken) {
-        setErrorMessage('Completa la verificació de seguretat i torna-ho a provar.')
+        setErrorMessage(CAPTCHA_ERROR)
         setIsLoading(false)
         return
       }
@@ -84,6 +117,12 @@ export default function LoginPage() {
       })
 
       if (error) {
+        if (isAuthRateLimitError(error)) {
+          setErrorMessage(RATE_LIMIT_ERROR)
+          setIsLoading(false)
+          return
+        }
+
         void import('@/app/actions/audit').then(({ recordAuditError }) =>
           recordAuditError({
             action: 'auth.login_failed',
@@ -98,16 +137,19 @@ export default function LoginPage() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email, captchaToken }),
         })
-        const failGate = (await failRes.json()) as GateResponse
-        applyGateUi(failGate)
-        setCaptchaToken(null)
-        // Respuesta uniforme (no filtrar tipología de error Auth)
-        if (!failGate.message) setErrorMessage(GENERIC_ERROR)
+        if (failRes.ok) {
+          const failGate = (await failRes.json()) as GateResponse
+          applyGateUi(failGate)
+          if (!failGate.message) setErrorMessage(GENERIC_ERROR)
+        } else {
+          setErrorMessage(GENERIC_ERROR)
+        }
+        resetCaptcha()
         setIsLoading(false)
         return
       }
 
-      // Éxito → limpiar contador
+      // Èxit → netejar comptador NOMÉS d’aquest email
       void fetch('/api/auth/login-success', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -145,7 +187,6 @@ export default function LoginPage() {
       else if (role === 'guardian') dest = '/mi-hijo'
       else if (role === 'teacher' || role === 'admin' || role === 'auxiliary') dest = '/dashboard'
       else {
-        // Sin rol válido: respuesta uniforme (no filtrar existencia)
         setErrorMessage(GENERIC_ERROR)
         setIsLoading(false)
         return
@@ -196,7 +237,7 @@ export default function LoginPage() {
               <input
                 type="email"
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => handleEmailChange(e.target.value)}
                 className="w-full bg-[#f8f6f3] border-none text-stone-800 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-[#0f766e]/20 transition-all font-medium"
                 placeholder={t('emailPlaceholder')}
                 required
@@ -227,7 +268,11 @@ export default function LoginPage() {
             </div>
 
             {captchaRequired && turnstileSiteKey && (
-              <TurnstileWidget siteKey={turnstileSiteKey} onToken={onCaptchaToken} />
+              <TurnstileWidget
+                key={captchaKey}
+                siteKey={turnstileSiteKey}
+                onToken={onCaptchaToken}
+              />
             )}
 
             <Button

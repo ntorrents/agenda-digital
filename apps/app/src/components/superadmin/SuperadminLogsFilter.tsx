@@ -1,9 +1,14 @@
 'use client'
 
+import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { AlertTriangle } from 'lucide-react'
 import { AUDIT_CATEGORY_META, type AuditCategory } from '@/lib/audit-log'
-import { SaButton, SaField, SaSelect } from './sa-ui'
+import {
+  SA_DATE_RANGE_OPTIONS,
+  type SaDateRangePreset,
+} from '@/lib/superadmin-filters'
+import { SaButton, SaField, SaInput, SaSelect } from './sa-ui'
 
 const CATEGORY_OPTIONS: { value: '' | AuditCategory; label: string }[] = [
   { value: '', label: 'Totes les categories' },
@@ -18,6 +23,9 @@ export function SuperadminLogsFilter({
   currentCategory,
   currentAction,
   currentSchoolId,
+  currentRange,
+  currentFrom,
+  currentTo,
   errorsOnly,
   actionOptions,
 }: {
@@ -25,25 +33,44 @@ export function SuperadminLogsFilter({
   currentCategory: string
   currentAction: string
   currentSchoolId: string
+  currentRange: SaDateRangePreset
+  currentFrom: string | null
+  currentTo: string | null
   errorsOnly: boolean
   actionOptions: { value: string; label: string }[]
 }) {
   const router = useRouter()
+  const [selectedRange, setSelectedRange] = useState<SaDateRangePreset>(currentRange)
+
+  useEffect(() => {
+    setSelectedRange(currentRange)
+  }, [currentRange])
 
   const buildParams = (overrides?: {
     category?: string
     action?: string
     school?: string
+    range?: string
+    from?: string
+    to?: string
     errors?: boolean
   }) => {
     const params = new URLSearchParams()
     const category = overrides?.category ?? currentCategory
     const action = overrides?.action ?? currentAction
     const school = overrides?.school ?? currentSchoolId
+    const range = overrides?.range ?? currentRange
+    const from = overrides?.from ?? currentFrom ?? ''
+    const to = overrides?.to ?? currentTo ?? ''
     const errors = overrides?.errors ?? errorsOnly
     if (category) params.set('category', category)
     if (action) params.set('action', action)
     if (school) params.set('school', school)
+    if (range) params.set('range', range)
+    if (range === 'custom') {
+      if (from) params.set('from', from)
+      if (to) params.set('to', to)
+    }
     if (errors) params.set('severity', 'ERROR')
     return params
   }
@@ -51,10 +78,14 @@ export function SuperadminLogsFilter({
   const apply = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     const fd = new FormData(e.currentTarget)
+    const nextRange = (fd.get('range') as string) || '7d'
     const params = buildParams({
       category: (fd.get('category') as string) || '',
       action: (fd.get('action') as string) || '',
       school: (fd.get('school') as string) || '',
+      range: nextRange,
+      from: (fd.get('from') as string) || '',
+      to: (fd.get('to') as string) || '',
       errors: errorsOnly,
     })
     router.push(`/superadmin/logs?${params.toString()}`)
@@ -69,7 +100,15 @@ export function SuperadminLogsFilter({
     router.push(`/superadmin/logs?${params.toString()}`)
   }
 
-  const hasFilters = !!(currentCategory || currentAction || currentSchoolId || errorsOnly)
+  const hasFilters = !!(
+    currentCategory ||
+    currentAction ||
+    currentSchoolId ||
+    errorsOnly ||
+    currentRange !== '7d' ||
+    currentFrom ||
+    currentTo
+  )
 
   return (
     <div className="border-b border-stone-800">
@@ -95,7 +134,7 @@ export function SuperadminLogsFilter({
 
       <form
         onSubmit={apply}
-        className="p-4 grid sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end"
+        className="p-4 grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3 items-end"
       >
         <SaField label="Categoria">
           <SaSelect name="category" defaultValue={currentCategory}>
@@ -126,7 +165,36 @@ export function SuperadminLogsFilter({
             ))}
           </SaSelect>
         </SaField>
-        <div className="flex gap-2">
+        <SaField label="Període">
+          <SaSelect
+            name="range"
+            value={selectedRange}
+            onChange={(e) => setSelectedRange(e.target.value as SaDateRangePreset)}
+          >
+            {SA_DATE_RANGE_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </SaSelect>
+        </SaField>
+        <SaField label="Des de">
+          <SaInput
+            type="date"
+            name="from"
+            defaultValue={currentFrom || ''}
+            disabled={selectedRange !== 'custom'}
+          />
+        </SaField>
+        <SaField label="Fins a">
+          <SaInput
+            type="date"
+            name="to"
+            defaultValue={currentTo || ''}
+            disabled={selectedRange !== 'custom'}
+          />
+        </SaField>
+        <div className="flex gap-2 xl:col-span-6">
           <SaButton type="submit">Filtrar</SaButton>
           {hasFilters && (
             <SaButton type="button" variant="ghost" onClick={clear}>

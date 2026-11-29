@@ -5,6 +5,8 @@ function isPublicPath(pathname: string) {
   return (
     pathname.startsWith('/login') ||
     pathname.startsWith('/auth') ||
+    // Login rate-limit / Turnstile (han de funcionar sense sessió)
+    pathname.startsWith('/api/auth/') ||
     pathname.startsWith('/legal') ||
     pathname === '/manifest.webmanifest' ||
     pathname === '/sw.js'

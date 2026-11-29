@@ -1,6 +1,7 @@
 import { Suspense } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import { getSuperadminDb } from '@/lib/superadmin'
+import { parseSaOpsFilters } from '@/lib/superadmin-filters'
 import { SaPanel, SaPanelHeader } from '@/components/superadmin/sa-ui'
 import { SuperadminLogsFilter } from '@/components/superadmin/SuperadminLogsFilter'
 import {
@@ -63,13 +64,17 @@ export default async function SuperadminLogsPage({
     action?: string
     school?: string
     severity?: string
+    range?: string
+    from?: string
+    to?: string
   }>
 }) {
   const params = await searchParams
   const categoryFilter = (params.category || '') as AuditCategory | ''
   const actionFilter = params.action || ''
-  const schoolFilter = params.school || ''
   const errorsOnly = params.severity === 'ERROR'
+  const filters = parseSaOpsFilters(params, { range: '7d' })
+  const schoolFilter = filters.schoolId || ''
 
   const supabase = await getSuperadminDb()
 
@@ -78,8 +83,11 @@ export default async function SuperadminLogsPage({
   let query = supabase
     .from('audit_logs')
     .select('id, action, entity_type, entity_id, school_id, payload, severity, created_at, actor_id')
+    .gte('created_at', filters.sinceIso)
     .order('created_at', { ascending: false })
     .limit(500)
+
+  if (filters.untilIso) query = query.lt('created_at', filters.untilIso)
 
   if (errorsOnly) {
     query = query.eq('severity', 'ERROR')
@@ -174,6 +182,9 @@ export default async function SuperadminLogsPage({
               currentCategory={categoryFilter}
               currentAction={actionFilter}
               currentSchoolId={schoolFilter}
+              currentRange={filters.range}
+              currentFrom={filters.from}
+              currentTo={filters.to}
               errorsOnly={errorsOnly}
               actionOptions={actionOptions}
             />

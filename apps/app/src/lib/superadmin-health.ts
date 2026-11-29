@@ -3,14 +3,23 @@ import { getSchoolMonthlyPrice, isSchoolBillingActive } from '@/lib/superadmin-b
 import { buildOperationalAlerts } from '@/lib/superadmin-onboarding'
 import { getSuperadminDb } from '@/lib/superadmin'
 
-export async function fetchOperationalHealth() {
+export async function fetchOperationalHealth(opts?: {
+  schoolId?: string | null
+  sinceDate?: string
+}) {
   const admin = await getSuperadminDb()
 
-  const { data: schools } = await admin.from('schools').select('id, name, settings, created_at').order('name')
+  let schoolsQuery = admin.from('schools').select('id, name, settings, created_at').order('name')
+  if (opts?.schoolId) schoolsQuery = schoolsQuery.eq('id', opts.schoolId)
+  const { data: schools } = await schoolsQuery
 
-  const weekAgo = new Date()
-  weekAgo.setDate(weekAgo.getDate() - 7)
-  const weekAgoStr = weekAgo.toISOString().slice(0, 10)
+  const sinceDate =
+    opts?.sinceDate ||
+    (() => {
+      const weekAgo = new Date()
+      weekAgo.setDate(weekAgo.getDate() - 7)
+      return weekAgo.toISOString().slice(0, 10)
+    })()
   const today = new Date().toISOString().slice(0, 10)
   const in60 = new Date()
   in60.setDate(in60.getDate() + 60)
@@ -73,7 +82,7 @@ export async function fetchOperationalHealth() {
           .from('daily_logs')
           .select('*', { count: 'exact', head: true })
           .eq('school_id', school.id)
-          .gte('date', weekAgoStr),
+          .gte('date', sinceDate),
       ])
 
       const adminRow = admins?.[0]

@@ -1,8 +1,9 @@
 import { getSuperadminDb } from '@/lib/superadmin'
+import type { SaOpsFilterValues } from '@/lib/superadmin-filters'
 
-export async function fetchFamiliesOpsDashboard(schoolId?: string | null) {
+export async function fetchFamiliesOpsDashboard(filters: SaOpsFilterValues) {
   const admin = await getSuperadminDb()
-  const weekAgo = new Date(Date.now() - 7 * 86400_000).toISOString()
+  const { schoolId, sinceIso, untilIso } = filters
 
   let guardiansQuery = admin
     .from('profiles')
@@ -17,23 +18,36 @@ export async function fetchFamiliesOpsDashboard(schoolId?: string | null) {
   const { data: guardians } = await guardiansQuery
   const ids = (guardians || []).map((g) => g.id as string)
 
+  let pwaQuery = admin
+    .from('audit_logs')
+    .select('actor_id, action, created_at')
+    .in('action', ['pwa.standalone', 'pwa.install', 'pwa.browser'])
+    .gte('created_at', sinceIso)
+    .limit(5000)
+
+  let loginQuery = admin
+    .from('audit_logs')
+    .select('actor_id, created_at')
+    .eq('action', 'auth.login')
+    .gte('created_at', sinceIso)
+    .limit(8000)
+
+  if (untilIso) {
+    pwaQuery = pwaQuery.lt('created_at', untilIso)
+    loginQuery = loginQuery.lt('created_at', untilIso)
+  }
+  if (schoolId) {
+    pwaQuery = pwaQuery.eq('school_id', schoolId)
+    loginQuery = loginQuery.eq('school_id', schoolId)
+  }
+
   const [{ data: pushRows }, { data: pwaRows }, { data: loginRows }, { data: schools }] =
     await Promise.all([
       ids.length
         ? admin.from('push_subscriptions').select('user_id').in('user_id', ids)
         : Promise.resolve({ data: [] as { user_id: string }[] }),
-      admin
-        .from('audit_logs')
-        .select('actor_id, action, created_at')
-        .in('action', ['pwa.standalone', 'pwa.install', 'pwa.browser'])
-        .gte('created_at', weekAgo)
-        .limit(3000),
-      admin
-        .from('audit_logs')
-        .select('actor_id, created_at')
-        .eq('action', 'auth.login')
-        .gte('created_at', weekAgo)
-        .limit(5000),
+      pwaQuery,
+      loginQuery,
       admin.from('schools').select('id, name').order('name'),
     ])
 
@@ -55,6 +69,8 @@ export async function fetchFamiliesOpsDashboard(schoolId?: string | null) {
     if (!prev || row.created_at > prev) lastLogin.set(id, row.created_at as string)
   }
 
+  const idSet = new Set(ids)
+  // Si els audit no tenen school_id, restringim als guardians del filtre
   const rows = (guardians || []).map((g) => {
     const id = g.id as string
     const loginAt = lastLogin.get(id) || null
@@ -70,7 +86,7 @@ export async function fetchFamiliesOpsDashboard(schoolId?: string | null) {
       pwaStandalone: pwaStandalone.has(id),
       openedBrowser: pwaBrowser.has(id) && !pwaStandalone.has(id),
       lastLoginAt: loginAt,
-      active7d: Boolean(loginAt),
+      activeInPeriod: Boolean(loginAt && idSet.has(id)),
     }
   })
 
@@ -78,8 +94,8 @@ export async function fetchFamiliesOpsDashboard(schoolId?: string | null) {
     total: rows.length,
     withPush: rows.filter((r) => r.pushEnabled).length,
     withPwa: rows.filter((r) => r.pwaStandalone).length,
-    active7d: rows.filter((r) => r.active7d).length,
-    inactive7d: rows.filter((r) => !r.active7d).length,
+    activeInPeriod: rows.filter((r) => r.activeInPeriod).length,
+    inactiveInPeriod: rows.filter((r) => !r.activeInPeriod).length,
     pendingPassword: rows.filter((r) => r.forcePasswordReset).length,
   }
 

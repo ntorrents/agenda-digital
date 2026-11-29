@@ -1,9 +1,11 @@
 import { NextResponse } from 'next/server'
 import {
   clientIpFromHeaders,
+  LOGIN_CAPTCHA_INVALID_ERROR,
   LOGIN_GENERIC_ERROR,
   recordLoginFailure,
   verifyTurnstileToken,
+  getLoginGate,
 } from '@/lib/login-security'
 
 export async function POST(request: Request) {
@@ -20,17 +22,25 @@ export async function POST(request: Request) {
   const ip = clientIpFromHeaders(request.headers)
 
   try {
-    // Si ya requería captcha (fail_count previo), validamos token cuando esté configurado
-    const { getLoginGate } = await import('@/lib/login-security')
     const before = await getLoginGate(email)
+
+    // Si ja està en cooldown/bloquejat, no cal captcha ni incrementar més
+    if (!before.allowed) {
+      return NextResponse.json({
+        ...before,
+        turnstileSiteKey: process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || null,
+      })
+    }
+
     if (before.captchaRequired) {
       const captcha = await verifyTurnstileToken(captchaToken, ip)
       if (!captcha.ok) {
         return NextResponse.json({
           ...before,
           allowed: false,
-          message: LOGIN_GENERIC_ERROR,
+          message: LOGIN_CAPTCHA_INVALID_ERROR,
           captchaInvalid: true,
+          turnstileSiteKey: process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || null,
         })
       }
     }

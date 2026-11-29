@@ -1,5 +1,8 @@
+import { Suspense } from 'react'
 import { requireSuperadmin } from '@/lib/superadmin-auth'
 import { fetchFamiliesOpsDashboard } from '@/lib/superadmin-families-data'
+import { parseSaOpsFilters } from '@/lib/superadmin-filters'
+import { SaOpsFilters } from '@/components/superadmin/SaOpsFilters'
 import {
   SaBadge,
   SaKpi,
@@ -13,53 +16,46 @@ import Link from 'next/link'
 export default async function SuperadminFamiliesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ school?: string }>
+  searchParams: Promise<{ school?: string; range?: string; from?: string; to?: string }>
 }) {
   await requireSuperadmin()
   const sp = await searchParams
-  const schoolId = sp.school || null
-  const { rows, summary, schools } = await fetchFamiliesOpsDashboard(schoolId)
+  const filters = parseSaOpsFilters(sp, { range: '7d' })
+  const { rows, summary, schools } = await fetchFamiliesOpsDashboard(filters)
 
   return (
     <div>
       <SaPageHeader
         eyebrow="Ops"
         title="Famílies"
-        description="Activitat (7 dies), PWA, notificacions push i password pendent. Filtra per escola."
-        action={
-          <form method="get" className="flex gap-2">
-            <select
-              name="school"
-              defaultValue={schoolId || ''}
-              className="bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs text-slate-200"
-            >
-              <option value="">Totes les escoles</option>
-              {schools.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-            <button
-              type="submit"
-              className="px-3 py-2 rounded-xl text-xs font-semibold bg-teal-600 text-white"
-            >
-              Filtrar
-            </button>
-          </form>
-        }
+        description="Activitat, PWA, notificacions push i password pendent. Filtra per escola i període."
       />
+
+      <Suspense fallback={null}>
+        <SaOpsFilters
+          basePath="/superadmin/families"
+          schools={schools}
+          schoolId={filters.schoolId}
+          range={filters.range}
+          from={filters.from}
+          to={filters.to}
+          defaultRange="7d"
+        />
+      </Suspense>
 
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-6">
         <SaKpi label="Famílies" value={summary.total} />
-        <SaKpi label="Actives 7d" value={summary.active7d} tone="ok" />
-        <SaKpi label="Inactives 7d" value={summary.inactive7d} tone="warn" />
+        <SaKpi label={`Actives (${filters.label})`} value={summary.activeInPeriod} tone="ok" />
+        <SaKpi label={`Inactives (${filters.label})`} value={summary.inactiveInPeriod} tone="warn" />
         <SaKpi label="Amb PWA" value={summary.withPwa} tone="ok" />
         <SaKpi label="Push ON" value={summary.withPush} />
       </div>
 
       <SaPanel>
-        <SaPanelHeader title={`Llistat (${rows.length})`} subtitle="Màx. 500 registres" />
+        <SaPanelHeader
+          title={`Llistat (${rows.length})`}
+          subtitle={`Login al període · màx. 500 registres`}
+        />
         <SaTable>
           <thead>
             <tr className="text-[10px] uppercase tracking-wider text-slate-500 border-b border-white/5">
@@ -67,7 +63,7 @@ export default async function SuperadminFamiliesPage({
               <th className="px-4 py-3 font-semibold">Centre</th>
               <th className="px-4 py-3 font-semibold">PWA</th>
               <th className="px-4 py-3 font-semibold">Push</th>
-              <th className="px-4 py-3 font-semibold">Login 7d</th>
+              <th className="px-4 py-3 font-semibold">Darrer login</th>
               <th className="px-4 py-3 font-semibold">Pwd</th>
             </tr>
           </thead>

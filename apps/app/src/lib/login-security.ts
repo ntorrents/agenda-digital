@@ -14,10 +14,16 @@ export const LOGIN_GENERIC_ERROR =
   'Credencials incorrectes. Si el problema continua, contacta amb l’escola.'
 
 export const LOGIN_LOCKED_ERROR =
-  'Compte bloquejat per massa intents fallits. Contacta amb l’escola per desbloquejar-lo.'
+  'Aquest compte està bloquejat per massa intents fallits. Contacta amb l’escola per desbloquejar-lo.'
 
-export const LOGIN_COOLDOWN_ERROR =
-  'Massa intents fallits. Torna-ho a provar més tard o contacta amb l’escola.'
+export const LOGIN_CAPTCHA_ERROR =
+  'Completa la verificació de seguretat i torna-ho a provar.'
+
+export const LOGIN_CAPTCHA_INVALID_ERROR =
+  'La verificació de seguretat ha caducat o no és vàlida. Torna-la a completar.'
+
+export const LOGIN_RATE_LIMIT_ERROR =
+  'Massa intents des d’aquest dispositiu. Espera uns minuts i torna-ho a provar amb el compte correcte.'
 
 export type LoginGateStatus = {
   allowed: boolean
@@ -43,6 +49,21 @@ function secondsUntil(iso: string | null | undefined): number {
   return ms > 0 ? Math.ceil(ms / 1000) : 0
 }
 
+export function formatRetryAfter(seconds: number): string {
+  if (seconds <= 0) return ''
+  const mins = Math.max(1, Math.ceil(seconds / 60))
+  if (mins === 1) return '1 minut'
+  return `${mins} minuts`
+}
+
+export function cooldownMessage(retryAfterSeconds: number): string {
+  const wait = formatRetryAfter(retryAfterSeconds)
+  if (!wait) {
+    return 'Massa intents fallits. Torna-ho a provar més tard o contacta amb l’escola.'
+  }
+  return `Massa intents fallits en aquest compte. Espera ${wait} abans de tornar-ho a provar.`
+}
+
 export async function getLoginGate(emailRaw: string): Promise<LoginGateStatus> {
   const email = normalizeEmail(emailRaw)
   if (!email) {
@@ -57,13 +78,25 @@ export async function getLoginGate(emailRaw: string): Promise<LoginGateStatus> {
   }
 
   const admin = createAdminClient()
-  const { data } = await admin
+  const { data, error } = await admin
     .from('login_security')
     .select(
       'email_normalized, fail_count, cooldown_until, locked_at, locked_reason, captcha_required'
     )
     .eq('email_normalized', email)
     .maybeSingle()
+
+  if (error) {
+    console.error('[login-security] getLoginGate', error.message)
+    return {
+      allowed: true,
+      captchaRequired: false,
+      locked: false,
+      retryAfterSeconds: 0,
+      failCount: 0,
+      message: null,
+    }
+  }
 
   const row = data as LoginSecurityRow | null
   if (!row) {
@@ -96,13 +129,13 @@ export async function getLoginGate(emailRaw: string): Promise<LoginGateStatus> {
       locked: false,
       retryAfterSeconds,
       failCount: row.fail_count,
-      message: LOGIN_COOLDOWN_ERROR,
+      message: cooldownMessage(retryAfterSeconds),
     }
   }
 
   return {
     allowed: true,
-    captchaRequired: row.captcha_required || row.fail_count >= LOGIN_SECURITY.tier1Fails,
+    captchaRequired: row.captcha_required || row.fail_count >= 3,
     locked: false,
     retryAfterSeconds: 0,
     failCount: row.fail_count,
@@ -135,14 +168,14 @@ export async function recordLoginFailure(input: {
     .eq('email_normalized', email)
     .maybeSingle()
 
-  const prev = (existing as LoginSecurityRow | null)?.fail_count || 0
+  const prevRow = existing as LoginSecurityRow | null
+  const prev = prevRow?.fail_count || 0
   const nextCount = prev + 1
   const now = new Date()
   let cooldownUntil: string | null = null
-  let lockedAt: string | null = (existing as LoginSecurityRow | null)?.locked_at || null
-  let lockedReason: string | null =
-    (existing as LoginSecurityRow | null)?.locked_reason || null
-  let captchaRequired = true
+  let lockedAt: string | null = prevRow?.locked_at || null
+  let lockedReason: string | null = prevRow?.locked_reason || null
+  let captchaRequired = nextCount >= 3
 
   if (nextCount >= LOGIN_SECURITY.lockFails) {
     lockedAt = now.toISOString()
@@ -156,8 +189,6 @@ export async function recordLoginFailure(input: {
     cooldownUntil = new Date(
       now.getTime() + LOGIN_SECURITY.tier1CooldownSeconds * 1000
     ).toISOString()
-  } else {
-    captchaRequired = nextCount >= 3 // CAPTCHA suave tras 3 fallos
   }
 
   if (nextCount >= LOGIN_SECURITY.tier1Fails) captchaRequired = true
@@ -198,7 +229,6 @@ export async function unlockLoginAccount(emailRaw: string) {
 export async function verifyTurnstileToken(token: string | null | undefined, ip?: string | null) {
   const secret = process.env.TURNSTILE_SECRET_KEY?.trim()
   if (!secret) {
-    // Sin configurar: no bloqueamos logins legítimos
     return { ok: true, skipped: true as const }
   }
   if (!token) return { ok: false, skipped: false as const }
@@ -220,4 +250,16 @@ export function clientIpFromHeaders(headers: Headers): string | null {
   const xf = headers.get('x-forwarded-for')
   if (xf) return xf.split(',')[0]?.trim() || null
   return headers.get('x-real-ip')
+}
+
+/** Detecta rate-limit de Supabase Auth (per IP), no el nostre bloqueig per email. */
+export function isAuthRateLimitError(error: { message?: string; status?: number } | null): boolean {
+  if (!error) return false
+  if (error.status === 429) return true
+  const msg = (error.message || '').toLowerCase()
+  return (
+    msg.includes('rate limit') ||
+    msg.includes('too many requests') ||
+    msg.includes('over_request_rate_limit')
+  )
 }
