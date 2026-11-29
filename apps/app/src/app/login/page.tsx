@@ -1,8 +1,8 @@
 'use client'
 
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import { Card, CardContent } from '@/components/ui/card'
+import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import Link from 'next/link'
 import { Loader2, ArrowRight } from 'lucide-react'
@@ -11,6 +11,21 @@ import { LanguageSwitcher } from '@/components/ui/LanguageSwitcher'
 import { Locale } from '@/i18n'
 import { PetitDiariBrandHero } from '@/components/brand/PetitDiariBrand'
 import { PetitDiariBrandFooter } from '@/components/brand/PetitDiariBrandFooter'
+import { TurnstileWidget } from '@/components/auth/TurnstileWidget'
+
+const GENERIC_ERROR =
+  'Credencials incorrectes. Si el problema continua, contacta amb l’escola.'
+
+type GateResponse = {
+  allowed: boolean
+  captchaRequired: boolean
+  locked: boolean
+  retryAfterSeconds: number
+  failCount: number
+  message: string | null
+  turnstileSiteKey?: string | null
+  captchaInvalid?: boolean
+}
 
 export default function LoginPage() {
   const t = useTranslations('login')
@@ -19,6 +34,20 @@ export default function LoginPage() {
   const [password, setPassword] = useState('')
   const [isLoading, setIsLoading] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const [captchaRequired, setCaptchaRequired] = useState(false)
+  const [turnstileSiteKey, setTurnstileSiteKey] = useState<string | null>(null)
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null)
+
+  const onCaptchaToken = useCallback((token: string | null) => {
+    setCaptchaToken(token)
+  }, [])
+
+  const applyGateUi = (gate: GateResponse) => {
+    if (gate.turnstileSiteKey) setTurnstileSiteKey(gate.turnstileSiteKey)
+    setCaptchaRequired(Boolean(gate.captchaRequired && gate.turnstileSiteKey))
+    if (gate.message) setErrorMessage(gate.message)
+    else if (!gate.allowed) setErrorMessage(GENERIC_ERROR)
+  }
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -26,8 +55,27 @@ export default function LoginPage() {
     setErrorMessage(null)
 
     try {
+      // 1) Gate: cooldown / bloqueo / captcha
+      const gateRes = await fetch('/api/auth/login-gate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      })
+      const gate = (await gateRes.json()) as GateResponse
+      applyGateUi(gate)
+
+      if (!gate.allowed) {
+        setIsLoading(false)
+        return
+      }
+
+      if (gate.captchaRequired && gate.turnstileSiteKey && !captchaToken) {
+        setErrorMessage('Completa la verificació de seguretat i torna-ho a provar.')
+        setIsLoading(false)
+        return
+      }
+
       const supabase = createClient()
-      // Evita que un refresh token stale (cookie rota) bloquee el login
       await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined)
 
       const { data, error } = await supabase.auth.signInWithPassword({
@@ -44,18 +92,28 @@ export default function LoginPage() {
             context: { email },
           })
         )
-        if (error.message.includes('Invalid login credentials')) {
-          setErrorMessage(t('errorCredentials'))
-        } else if (error.message.includes('querying schema') || error.status === 500) {
-          setErrorMessage(t('errorUnexpected'))
-        } else {
-          setErrorMessage(error.message)
-        }
+
+        const failRes = await fetch('/api/auth/login-failure', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, captchaToken }),
+        })
+        const failGate = (await failRes.json()) as GateResponse
+        applyGateUi(failGate)
+        setCaptchaToken(null)
+        // Respuesta uniforme (no filtrar tipología de error Auth)
+        if (!failGate.message) setErrorMessage(GENERIC_ERROR)
         setIsLoading(false)
         return
       }
 
-      // Comprobar force_password_reset y rol desde profiles
+      // Éxito → limpiar contador
+      void fetch('/api/auth/login-success', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      }).catch(() => undefined)
+
       const { data: profile, error: profileError } = await supabase
         .from('profiles')
         .select('force_password_reset, role, status')
@@ -74,45 +132,33 @@ export default function LoginPage() {
       }
 
       if (profile?.force_password_reset) {
-        // Registre login abans del redirect (fire-and-forget)
         void import('@/app/actions/audit').then(({ recordLoginAudit }) => recordLoginAudit())
         window.location.assign('/force-password-reset')
         return
       }
 
       const role =
-        profile?.role ||
-        data.user.app_metadata?.role ||
-        data.user.user_metadata?.role
+        profile?.role || data.user.app_metadata?.role || data.user.user_metadata?.role
 
       let dest = '/dashboard'
       if (role === 'superadmin') dest = '/superadmin'
       else if (role === 'guardian') dest = '/mi-hijo'
       else if (role === 'teacher' || role === 'admin' || role === 'auxiliary') dest = '/dashboard'
       else {
-        setErrorMessage(t('errorCredentials'))
+        // Sin rol válido: respuesta uniforme (no filtrar existencia)
+        setErrorMessage(GENERIC_ERROR)
         setIsLoading(false)
         return
       }
 
-      // Audit no ha de bloquejar el login (PRO a vegades torna 502/504 a audit_logs)
       void import('@/app/actions/audit')
         .then(({ recordLoginAudit }) => recordLoginAudit())
         .catch(() => undefined)
 
       window.location.assign(dest)
       return
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : t('errorUnexpected')
-      void import('@/app/actions/audit').then(({ recordAuditError }) =>
-        recordAuditError({
-          action: 'auth.login_failed',
-          entityType: 'session',
-          message,
-          context: { email },
-        })
-      )
-      setErrorMessage(message)
+    } catch {
+      setErrorMessage(GENERIC_ERROR)
       setIsLoading(false)
     }
   }
@@ -124,32 +170,21 @@ export default function LoginPage() {
       </div>
 
       <div className="w-full mx-auto space-y-6" style={{ maxWidth: '420px' }}>
-        
-        {/* Header Branding */}
         <div className="text-center space-y-2">
           <PetitDiariBrandHero />
-          <h1 className="text-2xl font-black tracking-tight text-stone-800">
-            {t('title')}
-          </h1>
-          <p className="text-xs text-stone-500 max-w-[280px] mx-auto">
-            {t('subtitle')}
-          </p>
+          <h1 className="text-2xl font-black tracking-tight text-stone-800">{t('title')}</h1>
+          <p className="text-xs text-stone-500 max-w-[280px] mx-auto">{t('subtitle')}</p>
         </div>
 
-        {/* Main Login Card */}
         <Card className="rounded-[28px] border border-stone-200/80 bg-white shadow-xl shadow-stone-200/50 p-6 space-y-5">
           <div>
-            <h2 className="text-base font-bold text-stone-800">
-              Iniciar sessió
-            </h2>
-            <p className="text-xs text-stone-400 mt-0.5">
-              Accedeix amb el teu compte del centre
-            </p>
+            <h2 className="text-base font-bold text-stone-800">Iniciar sessió</h2>
+            <p className="text-xs text-stone-400 mt-0.5">Accedeix amb el teu compte del centre</p>
           </div>
 
           {errorMessage && (
             <div className="p-3.5 rounded-2xl bg-orange-50 border border-orange-200/80 text-orange-800 text-xs font-medium leading-relaxed">
-              ⚠️ {errorMessage}
+              {errorMessage}
             </div>
           )}
 
@@ -165,6 +200,7 @@ export default function LoginPage() {
                 className="w-full bg-[#f8f6f3] border-none text-stone-800 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-[#0f766e]/20 transition-all font-medium"
                 placeholder={t('emailPlaceholder')}
                 required
+                autoComplete="username"
               />
             </div>
             <div className="space-y-1.5">
@@ -186,11 +222,16 @@ export default function LoginPage() {
                 className="w-full bg-[#f8f6f3] border-none text-stone-800 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-[#0f766e]/20 transition-all font-medium"
                 placeholder={t('passwordPlaceholder')}
                 required
+                autoComplete="current-password"
               />
             </div>
 
-            <Button 
-              type="submit" 
+            {captchaRequired && turnstileSiteKey && (
+              <TurnstileWidget siteKey={turnstileSiteKey} onToken={onCaptchaToken} />
+            )}
+
+            <Button
+              type="submit"
               disabled={isLoading}
               className="w-full bg-[#0f766e] hover:bg-[#0f766e]/90 text-white font-bold py-6 rounded-xl shadow-lg shadow-[#0f766e]/20 transition-all active:scale-[0.98] mt-2 group"
             >
@@ -207,7 +248,6 @@ export default function LoginPage() {
         </Card>
 
         <PetitDiariBrandFooter />
-
       </div>
     </main>
   )

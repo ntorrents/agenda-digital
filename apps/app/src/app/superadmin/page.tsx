@@ -10,7 +10,7 @@ import { fetchOperationalHealth } from '@/lib/superadmin-health'
 import { computeOnboardingSteps } from '@/lib/superadmin-onboarding'
 import { getCommercialFromSettings } from '@/lib/superadmin-commercial'
 import { DEMO_SCHOOL_META, isDemoSchool } from '@/lib/superadmin-demo'
-import { SaPanel, SaPanelHeader, SaTable } from '@/components/superadmin/sa-ui'
+import { SaKpi, SaPageHeader, SaPanel, SaPanelHeader, SaTable } from '@/components/superadmin/sa-ui'
 import { OnboardingPanel } from '@/components/superadmin/OnboardingPanel'
 import { SuperadminAlertsClient } from '@/components/superadmin/SuperadminAlertsClient'
 
@@ -98,17 +98,22 @@ export default async function SuperadminDashboard() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-xl font-black text-white">Panoràmica</h2>
-        <p className="text-stone-500 text-sm mt-1">Finances, onboarding i alertes operatives.</p>
-      </div>
+      <SaPageHeader
+        eyebrow="CEO"
+        title="Panoràmica"
+        description="Finances, onboarding i salut operativa dels centres."
+      />
 
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-        <Kpi label="MRR total" value={`${totalMrr} €`} />
-        <Kpi label="Centres actius" value={`${activeSchools} / ${schoolsCount || 0}`} />
-        <Kpi label="Alumnes actius" value={String(studentsCount || 0)} />
-        <Kpi label="Personal" value={String(teachersCount || 0)} />
-        <Kpi label="Alertes crítiques" value={String(criticalCount)} highlight={criticalCount > 0} />
+        <SaKpi label="MRR total" value={`${totalMrr} €`} tone="ok" />
+        <SaKpi label="Centres actius" value={`${activeSchools} / ${schoolsCount || 0}`} />
+        <SaKpi label="Alumnes actius" value={String(studentsCount || 0)} />
+        <SaKpi label="Personal" value={String(teachersCount || 0)} />
+        <SaKpi
+          label="Alertes crítiques"
+          value={String(criticalCount)}
+          tone={criticalCount > 0 ? 'danger' : 'neutral'}
+        />
       </div>
 
       {demoSchool && (
@@ -257,20 +262,11 @@ export default async function SuperadminDashboard() {
 
       <p className="text-[11px] text-stone-600">
         MRR = suma de quotes mensuals dels centres actius. Contractes, NDA i factures a{' '}
-        <Link href="/superadmin/finances" className="text-violet-500 hover:underline">
+        <Link href="/superadmin/finances" className="text-teal-400 hover:underline">
           Finances
         </Link>{' '}
         i pestanya Comercial de cada escola.
       </p>
-    </div>
-  )
-}
-
-function Kpi({ label, value, highlight }: { label: string; value: string; highlight?: boolean }) {
-  return (
-    <div className="bg-stone-900 border border-stone-800 rounded-lg p-4">
-      <div className="text-[11px] uppercase font-bold text-stone-500">{label}</div>
-      <div className={`text-2xl font-black mt-1 ${highlight ? 'text-red-400' : 'text-white'}`}>{value}</div>
     </div>
   )
 }

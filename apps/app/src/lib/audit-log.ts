@@ -27,6 +27,8 @@ export type AuditAction =
   // Accessos
   | 'auth.login'
   | 'auth.login_failed'
+  | 'auth.unlock'
+  | 'auth.password_reset_admin'
   // Agendes
   | 'agenda.create'
   | 'agenda.update'
@@ -73,7 +75,7 @@ export const AUDIT_CATEGORY_META: Record<
   access: {
     label: 'Accessos (login)',
     color: 'bg-sky-500/20 text-sky-300 border-sky-500/40',
-    actions: ['auth.login', 'auth.login_failed'],
+    actions: ['auth.login', 'auth.login_failed', 'auth.unlock', 'auth.password_reset_admin'],
   },
   agenda: {
     label: 'Agendes',
@@ -155,6 +157,8 @@ export const AUDIT_CATEGORY_META: Record<
 export const AUDIT_ACTION_LABELS: Record<string, string> = {
   'auth.login': 'Login',
   'auth.login_failed': 'Login fallit',
+  'auth.unlock': 'Desbloqueig compte',
+  'auth.password_reset_admin': 'Reset password (admin)',
   'agenda.create': 'Agenda creada',
   'agenda.update': 'Agenda actualitzada',
   'agenda.bulk_lunch': 'Dinar marcat en bloc',
