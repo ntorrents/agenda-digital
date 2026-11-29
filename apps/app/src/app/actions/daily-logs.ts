@@ -1,12 +1,15 @@
 'use server'
 
 import { createClient } from '@/lib/supabase/server'
-import { createAdminClient } from '@/lib/supabase/admin'
 import { revalidatePath } from 'next/cache'
 import { formatDiaperTypes, parseDiaperTypes } from '@/lib/diaper'
 import { DASHBOARD_STAFF_ROLES } from '@/lib/roles'
 import { assertAgendaClassroomAccess, getSchoolClassroom, getTeacherClassroom } from '@/lib/teacher-classroom'
-import { PHOTOS_BUCKET } from '@/lib/storage'
+import {
+  buildDailyLogPhotoKey,
+  isDailyPhotoUrl,
+  uploadDailyPhotoToR2,
+} from '@/lib/r2'
 import { MAX_DAILY_LOG_PHOTOS } from '@/lib/daily-log-photos'
 import { logAudit } from '@/lib/audit-log'
 import { sendPushToUsers } from '@/lib/push/send'
@@ -19,26 +22,27 @@ async function uploadLogPhotos(
   studentId: string,
   dateStr: string
 ): Promise<string[]> {
-  const admin = createAdminClient()
   const urls: string[] = []
 
   for (const file of files) {
     if (!(file instanceof File) || file.size === 0) continue
 
-    const fileExt = file.name.split('.').pop() || 'jpg'
-    const fileName = `${schoolId}/daily-logs/${studentId}/${dateStr}-${Math.random().toString(36).slice(2)}.${fileExt}`
+    const fileExt = file.name.split('.').pop() || (file.type === 'image/webp' ? 'webp' : 'jpg')
+    const key = buildDailyLogPhotoKey(schoolId, studentId, dateStr, fileExt)
 
-    const { error } = await admin.storage.from(PHOTOS_BUCKET).upload(fileName, file, {
-      contentType: file.type || 'image/jpeg',
-      upsert: false,
-    })
-
-    if (error) {
-      throw new Error("No s'ha pogut pujar la foto: " + error.message)
+    try {
+      const publicUrl = await uploadDailyPhotoToR2({
+        key,
+        body: file,
+        contentType: file.type || 'image/jpeg',
+      })
+      urls.push(publicUrl)
+    } catch (error) {
+      throw new Error(
+        "No s'ha pogut pujar la foto: " +
+          (error instanceof Error ? error.message : 'error desconegut')
+      )
     }
-
-    const { data } = admin.storage.from(PHOTOS_BUCKET).getPublicUrl(fileName)
-    urls.push(data.publicUrl)
   }
 
   return urls
@@ -105,6 +109,10 @@ export async function upsertDailyLog(formData: FormData) {
   const photoFiles = formData.getAll('photos').filter(
     (f): f is File => f instanceof File && f.size > 0
   )
+  // URLs ya subidas a R2 desde el cliente (presign + PUT directo)
+  const clientPhotoUrls = formData
+    .getAll('photo_urls')
+    .filter((u): u is string => typeof u === 'string' && isDailyPhotoUrl(u))
 
   const { data: existingLog } = await supabase
     .from('daily_logs')
@@ -114,11 +122,15 @@ export async function upsertDailyLog(formData: FormData) {
     .maybeSingle()
 
   let photoUrls: string[] = (existingLog?.photos || []).filter(Boolean)
+  const incomingCount = clientPhotoUrls.length + photoFiles.length
   const remainingSlots = Math.max(0, MAX_DAILY_LOG_PHOTOS - photoUrls.length)
-  if (photoFiles.length > remainingSlots) {
+  if (incomingCount > remainingSlots) {
     throw new Error(
       `Máximo ${MAX_DAILY_LOG_PHOTOS} fotos por agenda (cabén ${remainingSlots} más)`
     )
+  }
+  if (clientPhotoUrls.length > 0) {
+    photoUrls = [...photoUrls, ...clientPhotoUrls]
   }
   if (photoFiles.length > 0) {
     const uploaded = await uploadLogPhotos(photoFiles, classroom.school_id, student_id, dateStr)

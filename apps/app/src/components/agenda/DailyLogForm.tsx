@@ -10,6 +10,10 @@ import { useTranslations, useLocale } from 'next-intl'
 import { CameraCapture } from '@/components/media/CameraCapture'
 import { formatDiaperTypes, normalizeDiaperTypes, toggleDiaperType } from '@/lib/diaper'
 import { compressImageFiles } from '@/lib/compress-image'
+import {
+  deleteDailyPhotoDirectFromR2,
+  uploadDailyPhotosDirectToR2,
+} from '@/lib/upload-daily-photo-client'
 import { MAX_DAILY_LOG_PHOTOS } from '@/lib/daily-log-photos'
 import { PhotoLightbox } from '@/components/media/PhotoLightbox'
 import type { DiaperType } from '@/types/enums'
@@ -74,7 +78,8 @@ export function DailyLogForm({
   const [napEnd, setNapEnd] = useState<string>(initialData?.nap_end || '14:30')
 
   const [notes, setNotes] = useState<string>(initialData?.notes || '')
-  const [photoFiles, setPhotoFiles] = useState<File[]>([])
+  /** URLs R2 de fotos nuevas (ya subidas); no incluye las que ya venían en initialData */
+  const [pendingPhotoUrls, setPendingPhotoUrls] = useState<string[]>([])
   const [photoPreviews, setPhotoPreviews] = useState<string[]>(
     initialData?.photos?.filter(Boolean) || []
   )
@@ -100,7 +105,7 @@ export function DailyLogForm({
     }
     if (notes) formData.append('notes', notes)
     if (includeNewPhotos) {
-      photoFiles.forEach(file => formData.append('photos', file))
+      pendingPhotoUrls.forEach((url) => formData.append('photo_urls', url))
     }
     return formData
   }
@@ -138,13 +143,24 @@ export function DailyLogForm({
       alert(t('photosTruncated', { added: selected.length, max: MAX_DAILY_LOG_PHOTOS }))
     }
 
+    if (!schoolId) {
+      alert(t('photosCompressError'))
+      return
+    }
+
     setIsCompressingPhotos(true)
     try {
       const compressed = await compressImageFiles(selected)
-      setPhotoFiles(prev => [...prev, ...compressed])
-      setPhotoPreviews(prev => [...prev, ...compressed.map(f => URL.createObjectURL(f))])
+      const uploaded = await uploadDailyPhotosDirectToR2(compressed, {
+        kind: 'daily-log',
+        schoolId,
+        studentId,
+        dateStr,
+      })
+      setPendingPhotoUrls((prev) => [...prev, ...uploaded])
+      setPhotoPreviews((prev) => [...prev, ...uploaded])
     } catch (error) {
-      console.error('Error compressing photos:', error)
+      console.error('Error compressing/uploading photos:', error)
       alert(t('photosCompressError'))
     } finally {
       setIsCompressingPhotos(false)
@@ -160,9 +176,11 @@ export function DailyLogForm({
     const existingCount = (initialData?.photos?.filter(Boolean) || []).length
     if (index < existingCount) return
 
-    const fileIndex = index - existingCount
-    setPhotoFiles(prev => prev.filter((_, i) => i !== fileIndex))
-    setPhotoPreviews(prev => prev.filter((_, i) => i !== index))
+    const pendingIndex = index - existingCount
+    const urlToRemove = pendingPhotoUrls[pendingIndex]
+    setPendingPhotoUrls((prev) => prev.filter((_, i) => i !== pendingIndex))
+    setPhotoPreviews((prev) => prev.filter((_, i) => i !== index))
+    if (urlToRemove) void deleteDailyPhotoDirectFromR2(urlToRemove)
   }
 
   const handleRemoveGroupPhoto = async (url: string) => {

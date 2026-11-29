@@ -8,9 +8,15 @@
     "start": "next start",
     "lint": "eslint",
     "outreach:preview": "npx tsx scripts/send-outreach-email.ts --preview",
-    "outreach:send": "npx tsx scripts/send-outreach-email.ts"
+    "outreach:send": "npx tsx scripts/send-outreach-email.ts",
+    "migrate:daily-photos:dry": "npx tsx scripts/migrate-daily-photos-to-r2.ts --dry-run",
+    "migrate:daily-photos": "npx tsx scripts/migrate-daily-photos-to-r2.ts",
+    "migrate:daily-photos:prod:dry": "npx tsx scripts/migrate-daily-photos-to-r2.ts --dry-run --env-file=.env.prod.migration --backup-dir=.tmp-prod-daily-photos-backup",
+    "migrate:daily-photos:prod": "npx tsx scripts/migrate-daily-photos-to-r2.ts --env-file=.env.prod.migration --backup-dir=.tmp-prod-daily-photos-backup --confirm-prod"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1179.0",
+    "@aws-sdk/s3-request-presigner": "^3.1179.0",
     "@base-ui/react": "^1.7.0",
     "@supabase/ssr": "^0.12.5",
     "@supabase/supabase-js": "^2.112.4",
@@ -36,9 +42,11 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@types/web-push": "^3.6.4",
+    "dotenv": "^17.4.2",
     "eslint": "^9",
     "eslint-config-next": "16.3.3",
     "tailwindcss": "^4",
+    "tsx": "^4.23.15",
     "typescript": "^5"
   }
 }

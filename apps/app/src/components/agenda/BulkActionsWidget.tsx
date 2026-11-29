@@ -14,6 +14,10 @@ import {
 import { bulkMarkLunch } from '@/app/actions/daily-logs'
 import { saveGlobalNoteAndPhoto } from '@/app/actions/aula'
 import { compressImageFiles } from '@/lib/compress-image'
+import {
+  deleteDailyPhotoDirectFromR2,
+  uploadDailyPhotosDirectToR2,
+} from '@/lib/upload-daily-photo-client'
 import { MAX_CLASSROOM_GROUP_PHOTOS } from '@/lib/daily-log-photos'
 import { CameraCapture } from '@/components/media/CameraCapture'
 import { useTranslations } from 'next-intl'
@@ -38,20 +42,15 @@ export function BulkActionsWidget({
   const [isLoading, setIsLoading] = useState(false)
   const [isCompressing, setIsCompressing] = useState(false)
   const [dayNote, setDayNote] = useState('')
-  const [globalPhotoFiles, setGlobalPhotoFiles] = useState<File[]>([])
+  const [globalPhotoUrls, setGlobalPhotoUrls] = useState<string[]>([])
   const [globalPhotoPreviews, setGlobalPhotoPreviews] = useState<string[]>([])
 
   const close = () => {
     setIsOpen(false)
     setPanel('menu')
     setDayNote('')
-    setGlobalPhotoFiles([])
-    setGlobalPhotoPreviews((prev) => {
-      prev.forEach((url) => {
-        if (url.startsWith('blob:')) URL.revokeObjectURL(url)
-      })
-      return []
-    })
+    setGlobalPhotoUrls([])
+    setGlobalPhotoPreviews([])
   }
 
   const handleLunch = async () => {
@@ -98,7 +97,7 @@ export function BulkActionsWidget({
 
   const addGroupPhotos = async (files: File[]) => {
     if (files.length === 0) return
-    const remaining = Math.max(0, MAX_CLASSROOM_GROUP_PHOTOS - globalPhotoFiles.length)
+    const remaining = Math.max(0, MAX_CLASSROOM_GROUP_PHOTOS - globalPhotoUrls.length)
     if (remaining === 0) {
       alert(t('photosLimitReached', { max: MAX_CLASSROOM_GROUP_PHOTOS }))
       return
@@ -112,8 +111,14 @@ export function BulkActionsWidget({
     setIsCompressing(true)
     try {
       const compressed = await compressImageFiles(selected)
-      setGlobalPhotoFiles((prev) => [...prev, ...compressed])
-      setGlobalPhotoPreviews((prev) => [...prev, ...compressed.map((f) => URL.createObjectURL(f))])
+      const uploaded = await uploadDailyPhotosDirectToR2(compressed, {
+        kind: 'classroom',
+        schoolId,
+        classroomId,
+        dateStr,
+      })
+      setGlobalPhotoUrls((prev) => [...prev, ...uploaded])
+      setGlobalPhotoPreviews((prev) => [...prev, ...uploaded])
     } catch (error) {
       console.error(error)
       alert(t('errorGeneric'))
@@ -123,23 +128,21 @@ export function BulkActionsWidget({
   }
 
   const removePendingPhoto = (index: number) => {
-    setGlobalPhotoFiles((prev) => prev.filter((_, i) => i !== index))
-    setGlobalPhotoPreviews((prev) => {
-      const url = prev[index]
-      if (url?.startsWith('blob:')) URL.revokeObjectURL(url)
-      return prev.filter((_, i) => i !== index)
-    })
+    const url = globalPhotoUrls[index]
+    setGlobalPhotoUrls((prev) => prev.filter((_, i) => i !== index))
+    setGlobalPhotoPreviews((prev) => prev.filter((_, i) => i !== index))
+    if (url) void deleteDailyPhotoDirectFromR2(url)
   }
 
   const handleGroupPhoto = async () => {
-    if (isLoading || globalPhotoFiles.length === 0) return
+    if (isLoading || globalPhotoUrls.length === 0) return
     setIsLoading(true)
     try {
       const formData = new FormData()
       formData.append('classroomId', classroomId)
       formData.append('schoolId', schoolId)
       formData.append('dateStr', dateStr)
-      globalPhotoFiles.forEach((file) => formData.append('photos', file))
+      globalPhotoUrls.forEach((url) => formData.append('photo_urls', url))
 
       const result = await saveGlobalNoteAndPhoto(formData)
       if (!result.success) throw new Error(result.error || t('errorGeneric'))
@@ -281,14 +284,14 @@ export function BulkActionsWidget({
               label={isCompressing ? '…' : t('btnCamera')}
               onCapture={(file) => void addGroupPhotos([file])}
               className={`flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl border border-dashed border-stone-300 text-stone-500 hover:bg-stone-50 text-[10px] font-bold cursor-pointer ${
-                globalPhotoFiles.length >= MAX_CLASSROOM_GROUP_PHOTOS || isCompressing
+                globalPhotoUrls.length >= MAX_CLASSROOM_GROUP_PHOTOS || isCompressing
                   ? 'opacity-50 pointer-events-none'
                   : ''
               }`}
             />
             <button
               type="button"
-              disabled={globalPhotoFiles.length >= MAX_CLASSROOM_GROUP_PHOTOS || isCompressing}
+              disabled={globalPhotoUrls.length >= MAX_CLASSROOM_GROUP_PHOTOS || isCompressing}
               onClick={() => galleryRef.current?.click()}
               className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl border border-dashed border-stone-300 text-stone-500 hover:bg-stone-50 text-[10px] font-bold disabled:opacity-50"
             >
@@ -299,7 +302,7 @@ export function BulkActionsWidget({
 
           <p className="text-[10px] text-stone-400 mb-2">
             {t('photosCount', {
-              current: globalPhotoFiles.length,
+              current: globalPhotoUrls.length,
               max: MAX_CLASSROOM_GROUP_PHOTOS,
             })}
           </p>
@@ -313,7 +316,7 @@ export function BulkActionsWidget({
             </button>
             <button
               onClick={handleGroupPhoto}
-              disabled={isLoading || isCompressing || globalPhotoFiles.length === 0}
+              disabled={isLoading || isCompressing || globalPhotoUrls.length === 0}
               className="flex-1 py-1.5 rounded-lg text-[10px] font-bold bg-violet-600 text-white hover:bg-violet-700 disabled:opacity-50"
             >
               {isLoading ? t('uploading') : t('publish')}

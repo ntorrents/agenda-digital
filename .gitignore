@@ -46,3 +46,9 @@ next-env.d.ts
 supabase/.branches
 supabase/.temp
 .supabase-migration-backup/
+
+# Backup local de migración daily-photos → R2
+.tmp-daily-photos-backup/
+apps/app/.tmp-daily-photos-backup/
+.tmp-prod-daily-photos-backup/
+apps/app/.tmp-prod-daily-photos-backup/

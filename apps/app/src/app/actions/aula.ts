@@ -5,7 +5,12 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { revalidatePath } from 'next/cache'
 import { assertClassroomAccess } from '@/lib/teacher-classroom'
 import { DASHBOARD_STAFF_ROLES } from '@/lib/roles'
-import { PHOTOS_BUCKET } from '@/lib/storage'
+import {
+  buildClassroomPhotoKey,
+  deleteDailyPhotoFromR2,
+  isDailyPhotoUrl,
+  uploadDailyPhotoToR2,
+} from '@/lib/r2'
 import { logAudit } from '@/lib/audit-log'
 import { MAX_CLASSROOM_GROUP_PHOTOS } from '@/lib/daily-log-photos'
 import { classNotePhotoUrls } from '@/lib/photos'
@@ -45,24 +50,25 @@ async function uploadClassroomPhotos(
   classroomId: string,
   dateStr: string
 ) {
-  const admin = createAdminClient()
   const urls: string[] = []
 
   for (const file of files) {
-    const fileExt = file.name.split('.').pop() || 'jpg'
-    const fileName = `${schoolId}/classrooms/${classroomId}/${dateStr}-${Math.random().toString(36).slice(2)}.${fileExt}`
+    const fileExt = file.name.split('.').pop() || (file.type === 'image/webp' ? 'webp' : 'jpg')
+    const key = buildClassroomPhotoKey(schoolId, classroomId, dateStr, fileExt)
 
-    const { error: uploadError } = await admin.storage.from(PHOTOS_BUCKET).upload(fileName, file, {
-      contentType: file.type || 'image/jpeg',
-      upsert: true,
-    })
-
-    if (uploadError) {
-      throw new Error("Error pujant la imatge: " + uploadError.message)
+    try {
+      const publicUrl = await uploadDailyPhotoToR2({
+        key,
+        body: file,
+        contentType: file.type || 'image/jpeg',
+      })
+      urls.push(publicUrl)
+    } catch (error) {
+      throw new Error(
+        'Error pujant la imatge: ' +
+          (error instanceof Error ? error.message : 'error desconegut')
+      )
     }
-
-    const { data: publicUrlData } = admin.storage.from(PHOTOS_BUCKET).getPublicUrl(fileName)
-    urls.push(publicUrlData.publicUrl)
   }
 
   return urls
@@ -85,6 +91,9 @@ export async function saveGlobalNoteAndPhoto(formData: FormData) {
   const multiFiles = formData
     .getAll('photos')
     .filter((f): f is File => f instanceof File && f.size > 0)
+  const clientPhotoUrls = formData
+    .getAll('photo_urls')
+    .filter((u): u is string => typeof u === 'string' && isDailyPhotoUrl(u))
 
   if (singleFile instanceof File && singleFile.size > 0) {
     multiFiles.unshift(singleFile)
@@ -94,7 +103,7 @@ export async function saveGlobalNoteAndPhoto(formData: FormData) {
     return { success: false, error: 'Dades incompletes' }
   }
 
-  if (!note.trim() && multiFiles.length === 0) {
+  if (!note.trim() && multiFiles.length === 0 && clientPhotoUrls.length === 0) {
     return { success: false, error: 'Afegeix una nota o una foto' }
   }
 
@@ -113,8 +122,9 @@ export async function saveGlobalNoteAndPhoto(formData: FormData) {
 
     const existingUrls = classNotePhotoUrls(existingGlobal || {})
     let nextUrls = existingUrls
+    const incomingCount = clientPhotoUrls.length + multiFiles.length
 
-    if (multiFiles.length > 0) {
+    if (incomingCount > 0) {
       const remaining = Math.max(0, MAX_CLASSROOM_GROUP_PHOTOS - existingUrls.length)
       if (remaining === 0) {
         return {
@@ -122,9 +132,14 @@ export async function saveGlobalNoteAndPhoto(formData: FormData) {
           error: `Máximo ${MAX_CLASSROOM_GROUP_PHOTOS} fotos grupales por día`,
         }
       }
-      const toUpload = multiFiles.slice(0, remaining)
-      const uploaded = await uploadClassroomPhotos(toUpload, schoolId, classroomId, dateStr)
-      nextUrls = [...existingUrls, ...uploaded]
+      const urlsToAdd = clientPhotoUrls.slice(0, remaining)
+      const fileSlots = Math.max(0, remaining - urlsToAdd.length)
+      const toUpload = multiFiles.slice(0, fileSlots)
+      const uploaded =
+        toUpload.length > 0
+          ? await uploadClassroomPhotos(toUpload, schoolId, classroomId, dateStr)
+          : []
+      nextUrls = [...existingUrls, ...urlsToAdd, ...uploaded]
     }
 
     const photoFields = syncPhotoFields(nextUrls)
@@ -213,6 +228,12 @@ export async function removeClassroomGroupPhoto(formData: FormData) {
       .eq('id', existingGlobal.id)
 
     if (error) return { success: false, error: error.message }
+
+    try {
+      await deleteDailyPhotoFromR2(photoUrl)
+    } catch (storageError) {
+      console.warn('[r2] no s\'ha pogut esborrar la foto grupal:', storageError)
+    }
 
     await logAudit({
       actorId: access.user.id,

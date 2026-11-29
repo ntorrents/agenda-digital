@@ -8,6 +8,7 @@ import {
 } from '@/lib/cache/school-data'
 import { logAuditError } from '@/lib/audit-log'
 import { revalidatePath, updateTag } from 'next/cache'
+import { ASSETS_BUCKET } from '@/lib/storage'
 
 /**
  * Nombre + logo del centro de la sesión (unstable_cache 24h).
@@ -77,14 +78,14 @@ export async function updateSchoolSettings(formData: FormData) {
       const fileName = `${profile.school_id}-${Date.now()}.${fileExt}`
 
       const { error: uploadError } = await supabase.storage
-        .from('school-assets')
+        .from(ASSETS_BUCKET)
         .upload(fileName, logoFile, { upsert: true })
 
       if (uploadError) throw new Error('Error pujant el logotip')
 
       const {
         data: { publicUrl },
-      } = supabase.storage.from('school-assets').getPublicUrl(fileName)
+      } = supabase.storage.from(ASSETS_BUCKET).getPublicUrl(fileName)
 
       logoUrl = publicUrl
     }
